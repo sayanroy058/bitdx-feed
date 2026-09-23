@@ -4,6 +4,15 @@ services:
     runtime: python
     plan: free
     buildCommand: pip install -r requirements.txt
-    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT
+    # --workers 2: gunicorn defaults to 1 worker, so ANY single slow request
+    # (a wide-range /history call runs a per-second Python loop, see app.py's
+    # datafeed_history) blocked every other concurrent request — including
+    # unrelated /health, /config, /symbols calls — behind it. Confirmed live:
+    # this was surfacing as intermittent 502/503/timeout to callers even
+    # though the app itself never crashed. 2 workers is the most this box's
+    # free-tier memory ceiling comfortably supports; --timeout gives a slow
+    # worker enough room to finish a wide scan instead of gunicorn killing it
+    # mid-request (which would otherwise show up as a connection reset).
+    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --workers 2 --timeout 30
     healthCheckPath: /health
     autoDeploy: true

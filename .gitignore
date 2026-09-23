@@ -1,6 +1,6 @@
 .venv/
 __pycache__/
 *.pyc
-
+next_37_days_seconds.csv
 # Large regenerable JSON export (see generate_seconds_prices.py);
 # the CSV export is versioned in the repo.

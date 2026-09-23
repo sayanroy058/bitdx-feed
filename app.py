@@ -25,6 +25,7 @@ database; identical requests get identical answers.
 import math
 import os
 import random
+import threading
 import time
 from array import array
 
@@ -325,8 +326,50 @@ def datafeed_search():
     )
 
 
+# Every result here is a pure function of its inputs (same doc-comment
+# guarantee the whole module makes: "identical requests get identical
+# answers"), so caching is always safe — never stale, never wrong, just
+# skips redoing the same per-second Python loop for a request the same
+# range/resolution has already computed. Frequent in practice: TradingView's
+# own chart re-requests the same visible range on resize/redraw, and this
+# proxy's own callers (Dex-Backend, PropFirm Backend) already retry on
+# failure with the same "to"/countback, which without this cache meant a
+# retry paid the exact same slow scan that was already timing out.
+#
+# Bounded with a simple full-clear at capacity rather than real LRU
+# eviction: at _HIST_CACHE_MAX entries covering the request patterns this
+# feed actually sees (a handful of resolutions × a slowly-advancing "now"),
+# a full clear costs at most one slow re-scan for whatever's in flight —
+# far simpler than tracking access order for a gain that wouldn't be
+# noticeable at this scale.
+_HIST_CACHE_MAX = 500
+_hist_cache = {}
+_hist_cache_lock = threading.Lock()
+
+
+def _cached_history(key, compute):
+    with _hist_cache_lock:
+        hit = _hist_cache.get(key)
+    if hit is not None:
+        return hit
+    result = compute()
+    with _hist_cache_lock:
+        if len(_hist_cache) >= _HIST_CACHE_MAX:
+            _hist_cache.clear()
+        _hist_cache[key] = result
+    return result
+
+
 def _history_subday(from_j, to_j, bucket_sec):
-    """Aggregate ticks j in [from_j, to_j] into OHLCV buckets."""
+    """Aggregate ticks j in [from_j, to_j] into OHLCV buckets. Cached — see
+    _cached_history's doc comment."""
+    return _cached_history(
+        ("subday", from_j, to_j, bucket_sec),
+        lambda: _history_subday_uncached(from_j, to_j, bucket_sec),
+    )
+
+
+def _history_subday_uncached(from_j, to_j, bucket_sec):
     buckets = {}  # bucket start (unix s) -> [open, high, low, close, volume]
     for j in range(from_j, to_j + 1):
         tick_end_sec = BASE_SEC + j + 1
