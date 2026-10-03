@@ -128,19 +128,24 @@ DS_CLOSES, DS_HIGHS, DS_LOWS, DS_VOLS = _build_dataset()
 # grows lazily as wall-clock time moves past the initial 7 days.
 _ext_targets = list(DAY_POINTS)
 
-# day index -> list of 86401 log-prices (per second boundary), cached.
+# day index -> array of 86401 log-prices (per second boundary), cached. Stored
+# as a compact array('d') (~0.7 MB/day) so a couple of weeks stay cheap, and
+# guarded by a lock because the warm-up thread and request threads both build
+# days (an unlocked double-append to _ext_targets would corrupt the series).
 _bridge_cache = {}
-MAX_CACHED_DAYS = 3
+_ext_lock = threading.RLock()
+MAX_CACHED_DAYS = 16
 
 
 def end_of_day(day):
     """Price at the end of `day` (== start of day+1), deterministic forever."""
-    while len(_ext_targets) - 1 <= day:
-        k = len(_ext_targets) - 1  # next day to define
-        rng = random.Random(424_242 + k)
-        moves = UP_MOVES if rng.random() < 0.5 else DOWN_MOVES
-        _ext_targets.append(_ext_targets[-1] * (1.0 + moves[rng.randrange(len(moves))]))
-    return _ext_targets[day + 1]
+    with _ext_lock:
+        while len(_ext_targets) - 1 <= day:
+            k = len(_ext_targets) - 1  # next day to define
+            rng = random.Random(424_242 + k)
+            moves = UP_MOVES if rng.random() < 0.5 else DOWN_MOVES
+            _ext_targets.append(_ext_targets[-1] * (1.0 + moves[rng.randrange(len(moves))]))
+        return _ext_targets[day + 1]
 
 
 def day_start(day):
@@ -152,7 +157,17 @@ def day_offsets(day):
     cached = _bridge_cache.get(day)
     if cached is not None:
         return cached
+    with _ext_lock:
+        cached = _bridge_cache.get(day)
+        if cached is None:
+            cached = _build_day_offsets(day)
+            _bridge_cache[day] = cached
+            while len(_bridge_cache) > MAX_CACHED_DAYS:
+                del _bridge_cache[min(_bridge_cache)]
+        return cached
 
+
+def _build_day_offsets(day):
     l0, l1 = math.log(day_start(day)), math.log(end_of_day(day))
     rng = random.Random(777 + day)
     n = DAY_SECONDS
@@ -161,14 +176,10 @@ def day_offsets(day):
         w.append(w[-1] + SIGMA * rng.gauss(0, 1))
     w_n = w[n]
 
-    offsets = []
+    offsets = array("d")
     for k in range(n + 1):
         frac = k / n
         offsets.append(l0 + (l1 - l0) * frac + w[k] - frac * w_n)
-    _bridge_cache[day] = offsets
-
-    while len(_bridge_cache) > MAX_CACHED_DAYS:
-        del _bridge_cache[min(_bridge_cache)]
     return offsets
 
 
@@ -360,13 +371,158 @@ def _cached_history(key, compute):
     return result
 
 
+# ---- minute-bar store -------------------------------------------------------
+#
+# Every resolution of 1 minute or more is derived from cached 1-minute bars
+# instead of walking raw seconds. A minute that is fully covered never changes
+# (the feed is deterministic), so it is computed once and kept; a chart load
+# then only aggregates a few thousand cached minutes instead of re-scanning
+# up to 150,000 seconds. Only the still-forming minute is ever recomputed.
+#
+# Minute starting at unix second M covers ticks whose end second is in
+# [M, M+59], i.e. j in [M-BASE_SEC-1, M-BASE_SEC+58] — the same alignment the
+# per-second bucketing used, so bar boundaries are unchanged.
+MINUTE = 60
+_minute_bars = {}  # minute start (unix s) -> (open, high, low, close, volume)
+MINUTE_CACHE_MAX = 60_000
+_minute_lock = threading.Lock()
+# Largest history window served for a minute-or-larger resolution, and the cap
+# on never-seen minutes one request may compute (bounds cold-cache latency
+# while the warm-up thread is still filling the store).
+MAX_HISTORY_SECONDS = 14 * DAY_SECONDS
+MAX_COLD_MINUTES = 3000
+
+
+def _minute_range_j(m):
+    """Inclusive tick-index range (clipped to >= 0) of the minute starting at m."""
+    a = m - BASE_SEC - 1
+    return max(a, 0), a + MINUTE - 1
+
+
+def _aggregate_ticks(j_from, j_to):
+    open_, high, low, close, volume = second_ohlc(j_from)
+    for j in range(j_from + 1, j_to + 1):
+        o, h, l, c, v = second_ohlc(j)
+        if h > high:
+            high = h
+        if l < low:
+            low = l
+        close = c
+        volume += v
+    return (open_, high, low, close, volume)
+
+
+def _is_cached_minute(m):  # cold-minute budgeting only
+    return m in _minute_bars
+
+
+def _get_minute(m, limit_j):
+    """Minute bar for start m, using only ticks <= limit_j. Fully-covered
+    minutes are cached; a partial (still forming) minute is not."""
+    j_from, j_to = _minute_range_j(m)
+    full = j_to <= limit_j
+    # A cached bar is a *complete* minute: only reuse it when this request
+    # reaches the end of that minute, otherwise a request ending mid-minute
+    # (e.g. the live "now" poll) would see ticks from its own future.
+    if full:
+        bar = _minute_bars.get(m)
+        if bar is not None:
+            return bar
+    bar = _aggregate_ticks(j_from, min(j_to, limit_j))
+    if full:
+        with _minute_lock:
+            if len(_minute_bars) >= MINUTE_CACHE_MAX:
+                keep = sorted(_minute_bars)[MINUTE_CACHE_MAX // 2:]
+                for k in [k for k in _minute_bars if k < keep[0]]:
+                    del _minute_bars[k]
+            _minute_bars[m] = bar
+    return bar
+
+
 def _history_subday(from_j, to_j, bucket_sec):
-    """Aggregate ticks j in [from_j, to_j] into OHLCV buckets. Cached — see
-    _cached_history's doc comment."""
-    return _cached_history(
-        ("subday", from_j, to_j, bucket_sec),
-        lambda: _history_subday_uncached(from_j, to_j, bucket_sec),
-    )
+    """OHLCV buckets for ticks j in [from_j, to_j]."""
+    if bucket_sec < MINUTE:
+        # Sub-minute resolutions aren't used by the trade UI; keep the plain
+        # per-second scan (bounded by MAX_SCAN_SECONDS, cached by range).
+        return _cached_history(
+            ("subday", from_j, to_j, bucket_sec),
+            lambda: _history_subday_uncached(from_j, to_j, bucket_sec),
+        )
+    return _history_from_minutes(from_j, to_j, bucket_sec)
+
+
+def _history_from_minutes(from_j, to_j, bucket_sec):
+    first_min = (BASE_SEC + from_j + 1) // MINUTE * MINUTE
+    last_min = (BASE_SEC + to_j + 1) // MINUTE * MINUTE
+
+    # Walk backwards from the newest minute so the freshest bars are always
+    # present; stop once the window is full, MAX_BARS buckets are covered, or
+    # too many never-computed minutes have been queued (cold-start bound).
+    minutes = []
+    cold = 0
+    buckets_seen = set()
+    m = last_min
+    while m >= first_min:
+        b = m // bucket_sec * bucket_sec
+        if b not in buckets_seen:
+            if len(buckets_seen) >= MAX_BARS:
+                break
+            buckets_seen.add(b)
+        if not _is_cached_minute(m):
+            cold += 1
+            if cold > MAX_COLD_MINUTES:
+                break
+        minutes.append(m)
+        m -= MINUTE
+    minutes.reverse()
+
+    buckets = {}
+    for m in minutes:
+        o, h, l, c, v = _get_minute(m, to_j)
+        b = m // bucket_sec * bucket_sec
+        agg = buckets.get(b)
+        if agg is None:
+            buckets[b] = [o, h, l, c, v]
+        else:
+            if h > agg[1]:
+                agg[1] = h
+            if l < agg[2]:
+                agg[2] = l
+            agg[3] = c
+            agg[4] += v
+
+    times = sorted(buckets)[-MAX_BARS:]
+    if not times:
+        return {"s": "no_data"}
+    out = {"s": "ok", "t": [], "o": [], "h": [], "l": [], "c": [], "v": []}
+    for t in times:
+        o, h, l, c, v = buckets[t]
+        out["t"].append(t)
+        out["o"].append(round(o, 5))
+        out["h"].append(round(h, 5))
+        out["l"].append(round(l, 5))
+        out["c"].append(round(c, 5))
+        out["v"].append(round(v, 2))
+    return out
+
+
+def _warm_minute_store():
+    """Fill the minute store for the most recent days in the background, so
+    the first chart load after a (re)start doesn't pay for cold minutes."""
+    try:
+        now_j = int(time.time()) - BASE_SEC - 1
+        start = max(0, now_j - MAX_HISTORY_SECONDS)
+        m = (BASE_SEC + start + 1) // MINUTE * MINUTE
+        end = (BASE_SEC + now_j + 1) // MINUTE * MINUTE - MINUTE  # full minutes only
+        while m <= end:
+            _get_minute(m, now_j)
+            m += MINUTE
+    except Exception:  # never let warm-up take the worker down
+        pass
+
+
+if os.environ.get("FEED_WARMUP", "1") != "0":
+    threading.Thread(target=_warm_minute_store, daemon=True).start()
 
 
 def _history_subday_uncached(from_j, to_j, bucket_sec):
@@ -454,8 +610,9 @@ def datafeed_history():
     j_end = to - BASE_SEC - 1
     if j_end < j_start:
         return jsonify({"s": "no_data", "nextTime": BASE_SEC + 1})
-    if j_end - j_start + 1 > MAX_SCAN_SECONDS:
-        j_start = j_end - MAX_SCAN_SECONDS + 1
+    max_span = MAX_HISTORY_SECONDS if bucket_sec >= MINUTE else MAX_SCAN_SECONDS
+    if j_end - j_start + 1 > max_span:
+        j_start = j_end - max_span + 1
     return jsonify(_history_subday(j_start, j_end, bucket_sec))
 
 
