@@ -1,4 +1,4 @@
-"""Live BI2X/BIUSDB data feed API (Render-ready).
+"""Live BI2X/BI2XUSD data feed API (Render-ready).
 
 Two interfaces, one deterministic generator:
 
@@ -10,7 +10,7 @@ Two interfaces, one deterministic generator:
 2. TradingView UDF datafeed (for the charting library):
      GET /api/datafeed/config
      GET /api/datafeed/time
-    GET /api/datafeed/symbols?symbol=BI2X/BIUSDB
+    GET /api/datafeed/symbols?symbol=BI2X/BI2XUSD
      GET /api/datafeed/search?query=...&limit=...
      GET /api/datafeed/history?symbol=...&from=<unix s>&to=<unix s>&resolution=1S|5S|...|1D
 
@@ -36,7 +36,7 @@ app = Flask(__name__)
 # instead of Flask's alphabetical sorting.
 app.json.sort_keys = False
 
-SYMBOL = "BI2X/BIUSDB"
+SYMBOL = "BI2X/BI2XUSD"
 # Milliseconds of tick index 0 (matches the generated 7-day dataset).
 BASE_TS = 1788998400000  # 2026-09-10 00:00:00 UTC
 BASE_SEC = BASE_TS // 1000

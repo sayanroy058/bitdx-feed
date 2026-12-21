@@ -1,6 +1,6 @@
-# BI2X/BIUSDB Live Feed API
+# BI2X/BI2XUSD Live Feed API
 
-A self-hostable, deterministic price feed for the synthetic instrument `BI2X/BIUSDB`.
+A self-hostable, deterministic price feed for the synthetic instrument `BI2X/BI2XUSD`.
 One tick per second, no database, no state — the same request always returns the
 same answer, and the feed never runs out of data.
 
@@ -29,7 +29,7 @@ Expected result (values change every second):
 
 ```json
 {
-  "symbol": "BI2X/BIUSDB",
+  "symbol": "BI2X/BI2XUSD",
   "rate": "2.42868",
   "high": "2.43274",
   "low": "2.42757",
@@ -46,7 +46,7 @@ Expected result (header row + one data row):
 
 ```csv
 symbol,rate,high,low,open,close,volume,timestamp
-BI2X/BIUSDB,2.42868,2.43274,2.42757,2.42884,2.42868,0.26,1788694235262
+BI2X/BI2XUSD,2.42868,2.43274,2.42757,2.42884,2.42868,0.26,1788694235262
 ```
 
 ### `GET /` with `Accept: text/csv` — CSV auto-detected
@@ -59,7 +59,7 @@ Example: `GET /tick?ts=1788998401000` (the very first tick of the feed)
 
 ```json
 {
-  "symbol": "BI2X/BIUSDB",
+  "symbol": "BI2X/BI2XUSD",
   "rate": "1.00011",
   "high": "1.00114",
   "low": "0.99866",
@@ -75,7 +75,7 @@ Also supports `?format=csv` / `Accept: text/csv`.
 ### `GET /health` — liveness check
 
 ```json
-{"status": "ok", "symbol": "BI2X/BIUSDB"}
+{"status": "ok", "symbol": "BI2X/BI2XUSD"}
 ```
 
 ---
@@ -108,14 +108,14 @@ new Datafeeds.UDFCompatibleDatafeed("https://bitdx-feed.onrender.com/api/datafee
 {"serverTime": 1788694295}
 ```
 
-### `GET /api/datafeed/symbols?symbol=BI2X/BIUSDB` — symbol metadata
+### `GET /api/datafeed/symbols?symbol=BI2X/BI2XUSD` — symbol metadata
 
 ```json
 {
-  "symbol": "BI2X/BIUSDB",
-  "ticker": "BI2X/BIUSDB",
-  "full_name": "BI2X/BIUSDB",
-  "description": "BI2X/BIUSDB (live synthetic feed)",
+  "symbol": "BI2X/BI2XUSD",
+  "ticker": "BI2X/BI2XUSD",
+  "full_name": "BI2X/BI2XUSD",
+  "description": "BI2X/BI2XUSD (live synthetic feed)",
   "exchange": "BITDX",
   "type": "crypto",
   "session": "24x7",
@@ -138,10 +138,10 @@ new Datafeeds.UDFCompatibleDatafeed("https://bitdx-feed.onrender.com/api/datafee
 ```json
 [
   {
-    "symbol": "BI2X/BIUSDB",
-    "ticker": "BI2X/BIUSDB",
-    "full_name": "BI2X/BIUSDB",
-    "description": "BI2X/BIUSDB (live synthetic feed)",
+    "symbol": "BI2X/BI2XUSD",
+    "ticker": "BI2X/BI2XUSD",
+    "full_name": "BI2X/BI2XUSD",
+    "description": "BI2X/BI2XUSD (live synthetic feed)",
     "exchange": "BITDX",
     "type": "crypto"
   }
@@ -150,7 +150,7 @@ new Datafeeds.UDFCompatibleDatafeed("https://bitdx-feed.onrender.com/api/datafee
 
 Returns `[]` when the query does not match.
 
-### `GET /api/datafeed/history?symbol=BI2X/BIUSDB&from=<unix s>&to=<unix s>&resolution=<res>` — OHLCV bars
+### `GET /api/datafeed/history?symbol=BI2X/BI2XUSD&from=<unix s>&to=<unix s>&resolution=<res>` — OHLCV bars
 
 Supported resolutions (seconds, minutes, daily):
 
