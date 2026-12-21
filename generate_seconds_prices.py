@@ -2,7 +2,7 @@ import json
 import math
 import random
 
-SYMBOL = "BI2X/BIUSDB"
+SYMBOL = "BI2X/BI2XUSD"
 BASE_TS = 1788998400000  # 2026-09-10 00:00:00 UTC
 DAY_SECONDS = 86400
 DAYS = 7

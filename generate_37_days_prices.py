@@ -21,7 +21,7 @@ import openpyxl
 
 XLSX_PATH = "Hourly price.xlsx"
 OUT_CSV = "next_37_days_seconds.csv"
-SYMBOL = "BI2X/BIUSDB"
+SYMBOL = "BI2X/BI2XUSD"
 DAY_SECONDS = 86400
 HOUR_SECONDS = 3600
 N_DAYS = 37
